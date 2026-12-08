@@ -69,8 +69,9 @@ pio device monitor
 
 1. 开发板管理器装 `esp32`，板子选 **ESP32 Dev Module**，**Partition Scheme 选 “Huge APP (3MB No OTA/1MB SPIFFS)”**。
 2. 库管理器装 **Adafruit NeoPixel** 和 **NimBLE-Arduino**（1.4.x，对应 Arduino core 2.x）。
-3. 新建草图目录 `esp32_wifi_rssi_meter/`，把 `src/main.cpp` 改名为
-   `esp32_wifi_rssi_meter.ino`，并把 `src/config.h` 一起放到同一目录。
+3. 新建草图目录 `esp32_wifi_rssi_meter/`，把 `src/` 下所有 `.cpp`/`.h` 复制进去，
+   再把 `main.cpp` 改名为 `esp32_wifi_rssi_meter.ino`（Arduino IDE 要求有同名 .ino，
+   但不要再保留 `main.cpp`，否则 `setup()/loop()` 重复定义）。
 4. 编译上传，串口监视器 115200。
 
 ## 4. 使用
@@ -229,3 +230,21 @@ ESP32 只支持 2.4GHz，别填 5G 那个 SSID。
 | 网页点连接搜不到 `WIFI-Meter` | 页面不是 HTTPS/localhost；或固件里广播没带服务 UUID；或蓝牙没启动（看串口 `[BLE] 广播中`） |
 | 网页能连上但列表不刷新 | 分片没拼完整：确认订阅了 `ffe2` 通知；扫描时 BLE 抖动导致的丢包重按一次“扫描”即可 |
 | 手机连上蓝牙后 WiFi 读数变跳 | 双射频共存开销，正常；扫描和蓝牙同时跑时尤其明显 |
+
+## 10. 代码结构
+
+```
+src/
+  main.cpp         入口：setup/loop，只做模块编排
+  config.h         全部可调参数（引脚、刻度、平滑、凭据）
+  meter.h/.cpp     测量引擎：模式切换、扫描/连接、RSSI 平滑、AP 列表、NVS 凭据
+  ring.h/.cpp      灯环渲染：刻度、颜色、峰值、彗星/无信号动画
+  status_led.h/.cpp 两颗状态灯的非阻塞闪烁
+  ble_service.h/.cpp 蓝牙 GATT（ffe0/ffe1/ffe2）、命令解析、JSON 分片推送
+  console.h/.cpp   串口命令解析与每秒状态上报
+  button.h/.cpp    BOOT 键短按/长按
+```
+
+依赖方向是单向的：`main` → 各模块；`ble_service`、`console`、`button` 只调用 `meter` 的公开接口；
+`meter` 不引用任何上层（扫描完成通过 `meterOnScanDone()` 回调通知，蓝牙侧自己注册）。
+共享的只读数据用 `MeterView` 快照传给显示层，模块之间不直接读全局变量。
