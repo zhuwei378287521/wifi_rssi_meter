@@ -126,6 +126,7 @@
   const CMD_UUID  = 0xffe1;
   const DATA_UUID = 0xffe2;
   const SVC_STR   = '0000ffe0-0000-1000-8000-00805f9b34fb';
+  const DEVICE_NAME = 'WIFI-Meter'; // 与固件 BLE_NAME 一致，用于过滤掉其他 ffe0 设备
 
   const MAX_LEVEL = 24;
   const RSSI_MIN = -95, RSSI_MAX = -35;
@@ -183,11 +184,12 @@
     }
     try {
       device = await navigator.bluetooth.requestDevice({
+        // name 与 services 在同一个 filter 里是 AND 关系：只显示这个 meter 设备，
+        // 把周围其他同样广播 ffe0（Nordic 串口）的设备排除掉
         filters: [
-          { services: [SVC] },
-          { services: [SVC_STR] }
+          { name: DEVICE_NAME, services: [SVC] }
         ],
-        optionalServices: [SVC, SVC_STR]
+        optionalServices: [SVC]
       });
       device.addEventListener('gattserverdisconnected', onDisconnected);
 

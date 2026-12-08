@@ -121,15 +121,32 @@ void ringBegin() {
 }
 
 void ringBootAnimation() {
+  // 1) 逐颗白灯跑马：检查每颗灯珠都亮、位置顺序正确
+  for (int i = 0; i < LED_COUNT; i++) {
+    sStrip.clear();
+    sStrip.setPixelColor(physIndex(i), sStrip.Color(255, 255, 255));
+    sStrip.show();
+    delay(40);
+  }
+
+  // 2) 全白闪一下：检查白色显示与亮度
+  for (int p = 0; p < LED_COUNT; p++) {
+    sStrip.setPixelColor(physIndex(p), sStrip.Color(255, 255, 255));
+  }
+  sStrip.show();
+  delay(160);
+
+  // 3) 红→绿渐变累积点亮：检查 RGB 色彩与满圈
   for (int i = 0; i <= LED_COUNT; i++) {
     sStrip.clear();
     for (int p = 0; p < i; p++) {
       sStrip.setPixelColor(physIndex(p), qualityColor((float)p / (float)(LED_COUNT - 1)));
     }
     sStrip.show();
-    delay(35);
+    delay(25);
   }
-  delay(150);
+
+  delay(200);
   sStrip.clear();
   sStrip.show();
 }
