@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>WiFi 信号检测器</title>
+<style>
+  :root{
+    --bg:#0e1014; --card:#171a21; --line:#262b36;
+    --fg:#e8ecf3; --muted:#8b93a5; --accent:#3ddc84; --danger:#ff5c5c;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; padding:16px 14px 40px; background:var(--bg); color:var(--fg);
+    font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    max-width:640px; margin-inline:auto;
+  }
+  header{display:flex;align-items:center;gap:10px;margin:6px 2px 16px}
+  h1{font-size:18px;font-weight:600;margin:0;letter-spacing:.3px}
+  .pill{
+    margin-left:auto;font-size:12px;padding:4px 10px;border-radius:999px;
+    background:#242936;color:var(--muted);white-space:nowrap;
+  }
+  .pill.on{background:rgba(61,220,132,.14);color:var(--accent)}
+  .card{
+    background:var(--card);border:1px solid var(--line);border-radius:14px;
+    padding:14px;margin-bottom:12px;
+  }
+  .live-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+  .label{font-size:11px;color:var(--muted);letter-spacing:.08em;text-transform:uppercase}
+  .ssid{font-size:17px;font-weight:600;margin-top:4px;word-break:break-all}
+  .rssi-box{text-align:right;line-height:1}
+  .rssi-box span{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums}
+  .rssi-box small{display:block;font-size:11px;color:var(--muted);margin-top:6px}
+  .segbar{display:grid;grid-template-columns:repeat(24,1fr);gap:3px;margin:16px 0 10px}
+  .segbar i{height:14px;border-radius:3px;background:#20242e;transition:background .15s}
+  .meta{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}
+  .actions{display:flex;gap:8px;margin-bottom:12px}
+  button{
+    flex:1;padding:11px 10px;border-radius:11px;border:1px solid var(--line);
+    background:#1d222c;color:var(--fg);font-size:14px;font-weight:500;
+    font-family:inherit;cursor:pointer;transition:filter .15s,opacity .15s;
+  }
+  button:hover:not(:disabled){filter:brightness(1.15)}
+  button:disabled{opacity:.4;cursor:not-allowed}
+  button.primary{background:var(--accent);border-color:transparent;color:#062312;font-weight:600}
+  button.active{background:rgba(61,220,132,.16);border-color:rgba(61,220,132,.4);color:var(--accent)}
+  .list-head{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-bottom:8px}
+  .ap-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:9px}
+  .ap-list .empty{color:var(--muted);font-size:13px;padding:8px 0}
+  .ap{display:grid;grid-template-columns:1fr auto;gap:4px 10px;align-items:center}
+  .ap .name{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ap .val{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .ap .bar{grid-column:1/-1;height:6px;border-radius:3px;background:#20242e;overflow:hidden}
+  .ap .bar i{display:block;height:100%;border-radius:3px;transition:width .25s}
+  .tips summary{cursor:pointer;font-size:13px;color:var(--muted)}
+  .tips ul{margin:10px 0 0;padding-left:18px;font-size:13px;line-height:1.7;color:var(--muted)}
+  .log{
+    margin:0;padding:10px;background:#0a0c10;border:1px solid var(--line);border-radius:10px;
+    font-family:ui-monospace,Consolas,monospace;font-size:11px;line-height:1.6;
+    color:#6f7a8c;max-height:150px;overflow:auto;white-space:pre-wrap;
+  }
+  .log:empty{display:none}
+  .warn{color:#ffc85c}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>WiFi 信号检测器</h1>
+  <span id="status" class="pill">未连接</span>
+</header>
+
+<section class="card">
+  <div class="live-top">
+    <div>
+      <div class="label">当前测量</div>
+      <div id="liveSsid" class="ssid">—</div>
+    </div>
+    <div class="rssi-box">
+      <span id="liveRssi">--</span>
+      <small>dBm</small>
+    </div>
+  </div>
+  <div id="segbar" class="segbar"></div>
+  <div class="meta">
+    <span id="liveMode">—</span>
+    <span id="livePct">—</span>
+  </div>
+</section>
+
+<div class="actions">
+  <button id="btnConnect" class="primary">连接设备</button>
+  <button id="btnScan" disabled>扫描</button>
+  <button id="btnMonitor" disabled>实时开</button>
+</div>
+
+<section class="card">
+  <div class="list-head">
+    <span>附近 WiFi</span>
+    <span id="scanHint">点“扫描”获取</span>
+  </div>
+  <ul id="apList" class="ap-list">
+    <li class="empty">还没有扫描结果</li>
+  </ul>
+</section>
+
+<details class="card tips">
+  <summary>使用说明</summary>
+  <ul>
+    <li>需要 Chrome / Edge（安卓或桌面），iOS 请用 Bluefy。</li>
+    <li>页面必须运行在 HTTPS 或 localhost 下，直接双击打开 file:// 不行。</li>
+    <li>“扫描”会触发 ESP32 现场扫描一次（约 1~2 秒），扫完自动刷新列表。</li>
+    <li>“实时开”让设备每秒推送一次当前读数，环上和这里同步变化。</li>
+    <li>扫描期间蓝牙会短暂卡顿，属于 WiFi / BLE 共用射频的正常现象。</li>
+  </ul>
+</details>
+
+<pre id="log" class="log"></pre>
+
+<script>
+(() => {
+  // 与固件约定：ffe0 服务，ffe1 写命令，ffe2 通知
+  const SVC       = 0xffe0;
+  const CMD_UUID  = 0xffe1;
+  const DATA_UUID = 0xffe2;
+  const SVC_STR   = '0000ffe0-0000-1000-8000-00805f9b34fb';
+
+  const MAX_LEVEL = 24;
+  const RSSI_MIN = -95, RSSI_MAX = -35;
+
+  const $ = id => document.getElementById(id);
+  const statusEl = $('status');
+  const apListEl = $('apList');
+  const logEl = $('log');
+
+  let device = null, cmdChar = null, dataChar = null;
+  let monitorOn = false;
+  let scanTimer = null;
+  let rxBuf = '';
+  const decoder = new TextDecoder('utf-8');
+
+  // 24 段刻度条
+  const segs = [];
+  for (let i = 0; i < MAX_LEVEL; i++) {
+    const s = document.createElement('i');
+    $('segbar').appendChild(s);
+    segs.push(s);
+  }
+
+  function log(msg, warn = false) {
+    const t = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    const line = document.createElement('div');
+    line.textContent = `[${t}] ${msg}`;
+    if (warn) line.className = 'warn';
+    logEl.appendChild(line);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function setStatus(text, on) {
+    statusEl.textContent = text;
+    statusEl.classList.toggle('on', !!on);
+  }
+
+  function quality(rssi) {
+    return Math.min(1, Math.max(0, (rssi - RSSI_MIN) / (RSSI_MAX - RSSI_MIN)));
+  }
+  const hue = q => 0 + 120 * q;
+
+  if (!navigator.bluetooth) {
+    setStatus('浏览器不支持', false);
+    log('当前浏览器没有 Web Bluetooth。请用 Chrome/Edge（安卓或桌面），iOS 请用 Bluefy。', true);
+    $('btnConnect').disabled = true;
+    return;
+  }
+
+  // ---------------------------------------------------------------- 连接
+  $('btnConnect').addEventListener('click', async () => {
+    if (device && device.gatt.connected) {
+      device.gatt.disconnect();
+      return;
+    }
+    try {
+      device = await navigator.bluetooth.requestDevice({
+        filters: [
+          { services: [SVC] },
+          { services: [SVC_STR] }
+        ],
+        optionalServices: [SVC, SVC_STR]
+      });
+      device.addEventListener('gattserverdisconnected', onDisconnected);
+
+      setStatus('连接中…', false);
+      const server = await device.gatt.connect();
+      const svc = await server.getPrimaryService(SVC);
+      cmdChar = await svc.getCharacteristic(CMD_UUID);
+      dataChar = await svc.getCharacteristic(DATA_UUID);
+
+      dataChar.addEventListener('characteristicvaluechanged', onNotify);
+      await dataChar.startNotifications();
+
+      setStatus(device.name || '已连接', true);
+      $('btnConnect').textContent = '断开';
+      $('btnScan').disabled = false;
+      $('btnMonitor').disabled = false;
+      log(`已连接 ${device.name || '设备'}`);
+
+      await send('info');      // 先拉一次当前状态
+      await send('scan');      // 顺便扫一遍附近 WiFi
+      startScanTimeout();
+    } catch (err) {
+      if (err && err.name === 'NotFoundError') {
+        log('没有选择设备', true);
+      } else {
+        log('连接失败: ' + (err?.message || err), true);
+      }
+      setStatus('未连接', false);
+    }
+  });
+
+  function onDisconnected() {
+    monitorOn = false;
+    $('btnMonitor').textContent = '实时开';
+    $('btnMonitor').classList.remove('active');
+    $('btnScan').disabled = true;
+    $('btnMonitor').disabled = true;
+    $('btnConnect').textContent = '连接设备';
+    setStatus('已断开', false);
+    log('设备已断开');
+    device = cmdChar = dataChar = null;
+    rxBuf = '';
+    if (scanTimer) { clearTimeout(scanTimer); scanTimer = null; }
+  }
+
+  // ---------------------------------------------------------------- 收发
+  async function send(text) {
+    if (!cmdChar) return;
+    try {
+      await cmdChar.writeValue(new TextEncoder().encode(text));
+    } catch (err) {
+      log('发送失败: ' + (err?.message || err), true);
+    }
+  }
+
+  function onNotify(e) {
+    const v = e.target.value;
+    const bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+    rxBuf += decoder.decode(bytes, { stream: true });
+
+    let nl;
+    while ((nl = rxBuf.indexOf('\n')) >= 0) {
+      const line = rxBuf.slice(0, nl).trim();
+      rxBuf = rxBuf.slice(nl + 1);
+      if (!line) continue;
+      try {
+        handleFrame(JSON.parse(line));
+      } catch (err) {
+        log('解析失败: ' + line.slice(0, 60), true);
+      }
+    }
+  }
+
+  function handleFrame(f) {
+    if (!f || !f.t) return;
+    if (f.t === 'scan') {
+      renderScan(Array.isArray(f.n) ? f.n : []);
+      if (scanTimer) { clearTimeout(scanTimer); scanTimer = null; }
+      $('scanHint').textContent = `${(f.n || []).length} 个 AP`;
+    } else if (f.t === 'info') {
+      renderInfo(f);
+    } else if (f.t === 'ack') {
+      log('设备: ' + f.msg);
+    } else if (f.t === 'err') {
+      log('设备错误: ' + f.msg, true);
+      $('scanHint').textContent = '扫描失败';
+    }
+  }
+
+  // ---------------------------------------------------------------- 渲染
+  function renderInfo(o) {
+    const q = Math.min(1, Math.max(0, (o.q || 0) / 100));
+    const rssi = Number.isFinite(o.rssi) ? o.rssi : null;
+
+    $('liveSsid').textContent = o.ssid || (o.ok ? '—' : '无信号');
+    $('liveRssi').textContent = o.ok && rssi !== null ? rssi : '--';
+    $('liveMode').textContent = o.m === 'sta'
+      ? (o.conn ? '连接模式 · 已连上路由器' : '连接模式 · 未连上')
+      : '扫描模式';
+    $('livePct').textContent = o.ok ? `${o.q}% · ${o.lvl}/${MAX_LEVEL} 格` : '—';
+
+    const lit = o.ok ? Math.round((o.lvl || 0)) : 0;
+    segs.forEach((s, i) => {
+      if (i < lit) {
+        s.style.background = `hsl(${hue((i + 1) / MAX_LEVEL)}, 82%, 52%)`;
+      } else {
+        s.style.background = '#20242e';
+      }
+    });
+  }
+
+  function renderScan(nets) {
+    apListEl.innerHTML = '';
+    if (!nets.length) {
+      const li = document.createElement('li');
+      li.className = 'empty';
+      li.textContent = '没有发现 2.4GHz AP';
+      apListEl.appendChild(li);
+      return;
+    }
+
+    nets.forEach(([ssid, rssi, ch]) => {
+      const q = quality(rssi);
+
+      const li = document.createElement('li');
+      li.className = 'ap';
+
+      const name = document.createElement('span');
+      name.className = 'name';
+      name.textContent = ssid;
+
+      const val = document.createElement('span');
+      val.className = 'val';
+      val.textContent = `${rssi} dBm · ch${ch}`;
+
+      const bar = document.createElement('div');
+      bar.className = 'bar';
+      const fill = document.createElement('i');
+      fill.style.width = (q * 100).toFixed(0) + '%';
+      fill.style.background = `hsl(${hue(q)}, 82%, 52%)`;
+      bar.appendChild(fill);
+
+      li.append(name, val, bar);
+      apListEl.appendChild(li);
+    });
+  }
+
+  // ---------------------------------------------------------------- 操作
+  function startScanTimeout() {
+    if (scanTimer) clearTimeout(scanTimer);
+    $('scanHint').textContent = '扫描中…';
+    scanTimer = setTimeout(() => {
+      $('scanHint').textContent = '扫描超时';
+      log('12 秒内没有收到扫描结果', true);
+      scanTimer = null;
+    }, 12000);
+  }
+
+  $('btnScan').addEventListener('click', () => {
+    if (!dataChar) return;
+    send('scan');
+    startScanTimeout();
+  });
+
+  $('btnMonitor').addEventListener('click', async () => {
+    if (!dataChar) return;
+    monitorOn = !monitorOn;
+    await send(monitorOn ? 'monitor on' : 'monitor off');
+    $('btnMonitor').textContent = monitorOn ? '实时关' : '实时开';
+    $('btnMonitor').classList.toggle('active', monitorOn);
+  });
+
+  // ?demo=1 用假数据预览界面，不连硬件
+  if (new URLSearchParams(location.search).has('demo')) {
+    setStatus('演示模式', true);
+    log('演示模式：数据为示例，不会连接设备');
+    renderInfo({ t: 'info', m: 'scan', ok: 1, conn: 0, ssid: 'MyHome_5G', rssi: -52, q: 72, lvl: 17 });
+    renderScan([
+      ['MyHome_5G', -42, 36],
+      ['TP-LINK_2F8A', -58, 6],
+      ['ChinaNet-8kQz', -67, 11],
+      ['CMCC-FREE', -78, 1],
+      ['Xiaomi_AX3000', -86, 44]
+    ]);
+    $('scanHint').textContent = '5 个 AP';
+    document.querySelectorAll('button').forEach(b => { b.disabled = false; });
+  }
+})();
+</script>
+</body>
+</html>
