@@ -90,8 +90,7 @@ static void bleSend(const String &payload) {
   for (size_t i = 0; i < s.length(); i += CHUNK) {
     size_t n = s.length() - i;
     if (n > CHUNK) n = CHUNK;
-    sData->setValue((const uint8_t *)s.c_str() + i, n);
-    sData->notify();
+    sData->notify((const uint8_t *)s.c_str() + i, n);
     delay(8); // 给协议栈留出排队时间，否则连续通知会被丢
   }
 }
@@ -141,12 +140,12 @@ static void handleLine(String line) {
 }
 
 class ServerCallbacks : public NimBLEServerCallbacks {
-  void onConnect(NimBLEServer *s) override {
+  void onConnect(NimBLEServer *s, NimBLEConnInfo &info) override {
     sConnected = true;
     Serial.println("[BLE] 客户端已连接");
   }
 
-  void onDisconnect(NimBLEServer *s) override {
+  void onDisconnect(NimBLEServer *s, NimBLEConnInfo &info, int reason) override {
     sConnected = false;
     sMonitor = false;
     sScanRequested = false;
@@ -156,12 +155,12 @@ class ServerCallbacks : public NimBLEServerCallbacks {
 };
 
 class CmdCallbacks : public NimBLECharacteristicCallbacks {
-  void onWrite(NimBLECharacteristic *c) override {
-    std::string v = c->getValue();
-    if (v.empty()) return;
+  void onWrite(NimBLECharacteristic *c, NimBLEConnInfo &info) override {
+    NimBLEAttValue v = c->getValue();
+    size_t n = v.length();
+    if (n == 0) return;
 
     portENTER_CRITICAL(&sMux);
-    size_t n = v.size();
     if (n > sizeof(sPending) - 1) n = sizeof(sPending) - 1;
     memcpy(sPending, v.data(), n);
     sPending[n] = 0;

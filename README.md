@@ -62,13 +62,15 @@ pio run -t upload
 pio device monitor
 ```
 
-平台 `espressif32`，板子 `esp32dev`，依赖 `Adafruit NeoPixel` 和 `NimBLE-Arduino`，已在 `platformio.ini` 配好。
+平台 `espressif32@8.0.0`（锁版本，对应 Arduino core 3.3.x），板子 `esp32dev`，依赖 `Adafruit NeoPixel` 和 `NimBLE-Arduino 2.x`，已在 `platformio.ini` 配好。
 固件约 1.4MB，默认分区表放不下，已用 `board_build.partitions = huge_app.csv`（3MB app，无 OTA）。
+
+> 平台版本务必锁 `8.0.0`：9.0.0 会改用 framework 4.4 + riscv 工具链 15.2，需要额外下载几百 MB；6.x 则是 core 3.0，跑不了 NimBLE 2.x。
 
 ### Arduino IDE
 
 1. 开发板管理器装 `esp32`，板子选 **ESP32 Dev Module**，**Partition Scheme 选 “Huge APP (3MB No OTA/1MB SPIFFS)”**。
-2. 库管理器装 **Adafruit NeoPixel** 和 **NimBLE-Arduino**（1.4.x，对应 Arduino core 2.x）。
+2. 库管理器装 **Adafruit NeoPixel** 和 **NimBLE-Arduino 2.x**（2.x 对应 Arduino core 3.x / ESP-IDF 5；1.4.x 只支持 core 2.x，用错版本会在 `NimBLEDevice::init()` 里因 `esp_bt_controller_init` 报警重启）。
 3. 新建草图目录 `esp32_wifi_rssi_meter/`，把 `src/` 下所有 `.cpp`/`.h` 复制进去，
    再把 `main.cpp` 改名为 `esp32_wifi_rssi_meter.ino`（Arduino IDE 要求有同名 .ino，
    但不要再保留 `main.cpp`，否则 `setup()/loop()` 重复定义）。
