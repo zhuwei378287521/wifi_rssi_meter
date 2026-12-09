@@ -1,262 +1,156 @@
 #include "meter.h"
 
 #include <WiFi.h>
-#include <Preferences.h>
-#include <math.h>
+#include <Preferences.h> // ESP32 的 NVS 键值存储，保存 WiFi 凭据用
+#include <math.h>        // lroundf / constrain 等
 
 #include "config.h"
 
-static MeterMode sMode = MODE_SCAN;
+// ============================================================================
+// meter.cpp —— 连接 + RSSI 测量的具体实现
+// ============================================================================
 
-static String sStaSsid;
-static String sStaPass;
-static String sFilter;
-static String sActiveSsid;
+// --- 模块内部状态（全部 static，外部只能通过 meterView() 读） ---
+static Preferences sPrefs;            // NVS 句柄，读写 WiFi 凭据
+static String      sSsid;             // 目标路由器名
+static String      sPass;             // 目标路由器密码
 
-static float sSmooth = RSSI_MIN;
-static bool sValid = false;
-static uint32_t sRssiTime = 0;
-static uint32_t sStaBegin = 0;
+static bool        sValid     = false; // 是否有有效读数（已连接且读过 RSSI）
+static String      sActiveSsid;       // 当前实际连上的 AP 名
+static int16_t     sRssi      = -127;  // 平滑后的 RSSI 输出（-127 表示无值）
+static float       sSmooth    = (float)RSSI_MIN; // EMA 平滑器的内部累积值
 
-static bool sScanBusy = false;
-static bool sForceScan = false;
-static uint32_t sLastScan = 0;
-static uint32_t sScanAllowedAt = 0;
+static uint32_t    sLastConnectTry = 0; // 上次尝试重连的时间，用于限频
+static uint32_t    sLastRssi       = 0; // 上次读 RSSI 的时间，用于 200ms 限频
 
-static const uint8_t MAX_AP = 16;
-struct ApEntry {
-  String ssid;
-  int16_t rssi;
-  uint8_t ch;
-};
-static ApEntry sAps[MAX_AP];
-static uint8_t sApCount = 0;
-
-static void (*sScanDoneHandler)(bool ok) = nullptr;
-static Preferences sPrefs;
-
+// ----------------------------------------------------------------------------
+// RSSI -> 0..1 强度比例
+// ----------------------------------------------------------------------------
+// 线性映射并夹到 [0,1]：越接近 RSSI_MAX 越接近 1（满格），越接近 RSSI_MIN 越接近 0。
 float meterQuality(int rssi) {
-  if (rssi >= RSSI_MAX) return 1.0f;
-  if (rssi <= RSSI_MIN) return 0.0f;
-  return (float)(rssi - RSSI_MIN) / (float)(RSSI_MAX - RSSI_MIN);
+  if (rssi >= RSSI_MAX) return 1.0f;                 // 信号强到封顶
+  if (rssi <= RSSI_MIN) return 0.0f;                 // 信号弱到地板
+  return (float)(rssi - RSSI_MIN) / (float)(RSSI_MAX - RSSI_MIN); // 中间线性
 }
 
-static void notifyScanDone(bool ok) {
-  if (sScanDoneHandler) sScanDoneHandler(ok);
+// ----------------------------------------------------------------------------
+// 从 NVS 加载保存的凭据；没有则回退到 config.h 里的 STA_SSID / STA_PASS
+// ----------------------------------------------------------------------------
+static void loadCredentials() {
+  sPrefs.begin("wifi", true);                 // true = 只读模式打开命名空间
+  sSsid = sPrefs.getString("ssid", STA_SSID); // 键 "ssid"，缺省用配置里的默认值
+  sPass = sPrefs.getString("pass", STA_PASS); // 键 "pass"
+  sPrefs.end();                               // 关闭，释放 NVS 句柄
 }
 
-static void pushRssi(int rssi, const String &name) {
-  if (!sValid) {
-    sSmooth = (float)rssi;
-  } else {
-    sSmooth += SMOOTH_ALPHA * ((float)rssi - sSmooth);
-  }
-  sSmooth = constrain(sSmooth, (float)RSSI_MIN, (float)RSSI_MAX);
-  sValid = true;
-  sRssiTime = millis();
-  sActiveSsid = name;
-}
-
-static void processScan(int n) {
-  int best = -127;
-  String bestName = "";
-  sApCount = 0;
-
-  for (int i = 0; i < n; i++) {
-    String name = WiFi.SSID(i);
-    if (name.length() == 0) continue;
-    int rssi = WiFi.RSSI(i);
-
-    // 完整结果留给蓝牙客户端，不受 SSID 过滤影响
-    if (sApCount < MAX_AP) {
-      sAps[sApCount].ssid = name;
-      sAps[sApCount].rssi = (int16_t)rssi;
-      sAps[sApCount].ch = (uint8_t)WiFi.channel(i);
-      sApCount++;
-    }
-
-    if (sFilter.length() && name.indexOf(sFilter) < 0) continue;
-    if (rssi > best) {
-      best = rssi;
-      bestName = name;
-    }
-  }
-
-  // 连接模式下的扫描只为蓝牙列表服务，不能顶掉当前路由器的读数
-  if (best == -127) {
-    if (sMode == MODE_SCAN) {
-      sValid = false;
-      sActiveSsid = "";
-    }
-    return;
-  }
-  if (sMode == MODE_SCAN) pushRssi(best, bestName);
-}
-
-static void startScan() {
-  if (sScanBusy) return;
-  sForceScan = false;
-  WiFi.scanDelete();
-  int16_t r = WiFi.scanNetworks(true, false); // 异步，不阻塞动画
-  sLastScan = millis();
-  if (r == WIFI_SCAN_FAILED) {
-    sScanBusy = false;
-    notifyScanDone(false);
-    return;
-  }
-  sScanBusy = true;
-}
-
-static void pollScan() {
-  if (!sScanBusy) return;
-  int16_t n = WiFi.scanComplete();
-  if (n == WIFI_SCAN_RUNNING) return;
-  sScanBusy = false;
-
-  if (n == WIFI_SCAN_FAILED) {
-    if (sMode == MODE_SCAN) sValid = false;
-    notifyScanDone(false);
-    return;
-  }
-
-  processScan(n);
-  WiFi.scanDelete();
-  notifyScanDone(true);
-}
-
-static void pollSta(uint32_t now) {
-  if (sStaSsid.length() == 0) return;
-
-  if (WiFi.status() == WL_CONNECTED) {
-    int rssi = WiFi.RSSI();
-    if (rssi < 0) pushRssi(rssi, WiFi.SSID());
-    sStaBegin = now;
-  } else {
-    if (sValid && now - sRssiTime > 5000) sValid = false;
-    if (now - sStaBegin > 15000) {
-      Serial.printf("[连接] 重连 %s ...\n", sStaSsid.c_str());
-      WiFi.disconnect();
-      WiFi.begin(sStaSsid.c_str(), sStaPass.c_str());
-      sStaBegin = now;
-    }
-  }
-}
-
+// ----------------------------------------------------------------------------
+// 初始化：进入 STA 模式并开始连接
+// ----------------------------------------------------------------------------
 void meterBegin() {
-  sPrefs.begin("rssi", false);
-  sStaSsid = sPrefs.getString("ssid", STA_SSID);
-  sStaPass = sPrefs.getString("pass", STA_PASS);
-  sFilter = SSID_FILTER;
+  loadCredentials();
+  WiFi.mode(WIFI_STA);     // 只做客户端（STA），不做热点（AP）
+  WiFi.disconnect();       // 先清掉任何残留连接状态
 
-  WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
-  WiFi.disconnect(false, false);
-
-  sLastScan = millis() - SCAN_PERIOD_MS;
-  sScanAllowedAt = millis();
-}
-
-void meterTick(uint32_t now) {
-  if (sScanBusy) {
-    pollScan();
-  } else if (now >= sScanAllowedAt) {
-    bool due = (sMode == MODE_SCAN) && (now - sLastScan >= SCAN_PERIOD_MS);
-    if (sForceScan || due) startScan();
-  }
-
-  if (sMode == MODE_STA && !sScanBusy) pollSta(now);
-}
-
-MeterView meterView() {
-  MeterView v;
-  v.mode = sMode;
-  v.scanning = sScanBusy;
-  v.connecting = (sMode == MODE_STA) && sStaSsid.length() && (WiFi.status() != WL_CONNECTED);
-  v.noCreds = (sMode == MODE_STA) && (sStaSsid.length() == 0);
-  v.valid = sValid;
-  v.rssi = sSmooth;
-  return v;
-}
-
-void meterSetMode(MeterMode m) {
-  sMode = m;
-  sValid = false;
-  sActiveSsid = "";
-  sSmooth = RSSI_MIN;
-
-  if (m == MODE_SCAN) {
-    WiFi.disconnect(false, false);
-    WiFi.scanDelete();
-    sScanBusy = false;
-    sScanAllowedAt = millis() + 400;
-    sLastScan = millis() - SCAN_PERIOD_MS;
+  if (sSsid.length()) {
+    // 已经配置过目标，直接发起连接
+    Serial.printf("[WiFi] 连接 %s ...\n", sSsid.c_str());
+    WiFi.begin(sSsid.c_str(), sPass.c_str());
   } else {
-    WiFi.scanDelete();
-    sScanBusy = false;
-    if (sStaSsid.length()) {
-      WiFi.begin(sStaSsid.c_str(), sStaPass.c_str());
-      sStaBegin = millis();
-    }
+    // 还没配置，提示用户用串口命令设置
+    Serial.println("[WiFi] 未配置，用命令 wifi <ssid> <密码> 设置目标路由器");
   }
 }
 
-void meterRescan() {
-  if (sMode == MODE_SCAN) {
-    sForceScan = true;
-    sValid = false;
-  } else {
-    WiFi.disconnect();
-    if (sStaSsid.length()) WiFi.begin(sStaSsid.c_str(), sStaPass.c_str());
-    sStaBegin = millis();
-    sValid = false;
-  }
-}
+// ----------------------------------------------------------------------------
+// 设置目标路由器（串口 "wifi <ssid> <密码>" 命令调用）
+// ----------------------------------------------------------------------------
+void meterSetWifi(const String &ssid, const String &pass) {
+  // 1) 更新内存中的凭据
+  sSsid = ssid;
+  sPass = pass;
 
-void meterRequestScan() {
-  sForceScan = true;
-}
-
-void meterSetFilter(const String &f) {
-  sFilter = f;
-  sValid = false;
-}
-
-void meterSetCredentials(const String &ssid, const String &pass) {
-  sStaSsid = ssid;
-  sStaPass = pass;
+  // 2) 写入 NVS，掉电不丢（false = 读写模式）
+  sPrefs.begin("wifi", false);
   sPrefs.putString("ssid", ssid);
   sPrefs.putString("pass", pass);
-  meterSetMode(MODE_STA);
+  sPrefs.end();
+
+  // 3) 清空旧读数，避免把上一个网络的 RSSI 显示成新网络的
+  sValid = false;
+  sSmooth = (float)RSSI_MIN;
+  sRssi = -127;
+  sActiveSsid = "";
+
+  // 4) 断开并重新连接新目标
+  WiFi.disconnect();
+  WiFi.begin(ssid.c_str(), pass.c_str());
+  Serial.printf("[WiFi] 重新连接 %s ...\n", ssid.c_str());
 }
 
-void meterOnScanDone(void (*handler)(bool ok)) {
-  sScanDoneHandler = handler;
+// ----------------------------------------------------------------------------
+// 每帧主逻辑：状态机（连接中 / 已连接读 RSSI / 断开重连）
+// ----------------------------------------------------------------------------
+void meterTick(uint32_t now) {
+  // 用一个 static 局部变量记录上一帧的连接状态，用来检测「连接状态变化」的边沿
+  static bool wasConnected = false;
+  bool connected = (WiFi.status() == WL_CONNECTED);
+
+  if (connected) {
+    // --- 已连接 ---
+    if (!wasConnected) {
+      // 刚连上（上升沿）：记录 AP 名并打印一次
+      sActiveSsid = WiFi.SSID();
+      Serial.printf("[WiFi] 已连接 %s\n", sActiveSsid.c_str());
+    }
+
+    // 每 200ms 读一次 RSSI（WiFi.RSSI() 很轻量，但没必要每帧都读）
+    if (now - sLastRssi >= 200) {
+      sLastRssi = now;
+      int r = (int)WiFi.RSSI(); // 当前连接强度，负数 dBm
+
+      // EMA 指数移动平均平滑：
+      //   第一次读数直接作为初值，之后每次向新值靠近 alpha 的比例。
+      //   这样灯环不会因为无线信号的自然抖动而疯狂闪烁。
+      if (!sValid) {
+        sSmooth = (float)r; // 首次：直接取当前值，避免从 RSSI_MIN 慢慢爬升
+      } else {
+        sSmooth += SMOOTH_ALPHA * ((float)r - sSmooth);
+      }
+      sSmooth = constrain(sSmooth, (float)RSSI_MIN, (float)RSSI_MAX); // 夹到合法区间
+      sRssi = (int16_t)lroundf(sSmooth); // 四舍五入成整数 dBm 输出
+      sValid = true;
+      sActiveSsid = WiFi.SSID(); // 每次都刷新，防止中途换了 AP
+    }
+  } else {
+    // --- 未连接 ---
+    if (wasConnected) {
+      // 刚断开（下降沿）：打印并清空读数
+      Serial.println("[WiFi] 连接断开");
+      sValid = false;
+      sRssi = -127;
+    }
+
+    // 已配置目标且距离上次重连尝试超过 5 秒，就再试一次（限频，避免死循环狂连）
+    if (sSsid.length() && now - sLastConnectTry >= 5000) {
+      sLastConnectTry = now;
+      WiFi.disconnect();
+      WiFi.begin(sSsid.c_str(), sPass.c_str());
+      Serial.printf("[WiFi] 重连 %s ...\n", sSsid.c_str());
+    }
+  }
+
+  wasConnected = connected; // 记住本帧状态，供下一帧做边沿检测
 }
 
-const String &meterSsid() {
-  return sStaSsid;
-}
-
-String meterActiveSsid() {
-  return sActiveSsid;
-}
-
-bool meterStaConnected() {
-  return WiFi.status() == WL_CONNECTED;
-}
-
-uint8_t meterApCount() {
-  return sApCount;
-}
-
-String meterApSsid(uint8_t i) {
-  return (i < sApCount) ? sAps[i].ssid : String();
-}
-
-int meterApRssi(uint8_t i) {
-  return (i < sApCount) ? sAps[i].rssi : -127;
-}
-
-uint8_t meterApChannel(uint8_t i) {
-  return (i < sApCount) ? sAps[i].ch : 0;
+// ----------------------------------------------------------------------------
+// 取状态快照
+// ----------------------------------------------------------------------------
+MeterView meterView() {
+  MeterView v;
+  // busy = 已配置目标但还没连上（给灯环「连接中」动画用）
+  v.busy  = (WiFi.status() != WL_CONNECTED) && (sSsid.length() > 0);
+  v.valid = sValid;      // 是否已连接且有读数
+  v.rssi  = sRssi;       // 平滑后的强度
+  v.ssid  = sActiveSsid; // AP 名
+  return v;
 }

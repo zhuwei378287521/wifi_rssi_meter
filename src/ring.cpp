@@ -5,28 +5,45 @@
 
 #include "config.h"
 
+// ============================================================================
+// ring.cpp —— 灯环渲染的具体实现
+// ============================================================================
+
+// 灯带对象：24 颗、数据线 LED_PIN、GRB 颜色顺序、800kHz 时序。
+// 注意 NeoPixel 的灯珠颜色是 GRB 顺序（不是 RGB），用 sStrip.Color() 时它内部会处理。
 static Adafruit_NeoPixel sStrip(LED_COUNT, LED_PIN, NEO_GRB + NEO_KHZ800);
 
-static float sPeak = 0.0f;
-static uint32_t sPeakHold = 0;
-static uint32_t sPeakDrop = 0;
-static MeterMode sLastMode = MODE_SCAN;
+// 峰值指针状态：记录「历史最高信号」对应的灯珠位置，用来画那颗慢慢回落的灰色灯。
+static float    sPeak      = 0.0f; // 峰值对应的灯数（浮点，例如 18.5 格）
+static uint32_t sPeakHold  = 0;    // 峰值达到最高点的时刻（保持期起点）
+static uint32_t sPeakDrop  = 0;    // 上一次峰值回落 1 格的时间（控制回落速度）
 
-// 逻辑位置 -> 实际灯珠编号（处理环的方向和起始角度）
+// ----------------------------------------------------------------------------
+// 逻辑位置 -> 实际灯珠编号
+// ----------------------------------------------------------------------------
+// 逻辑上是「第 0 格在 12 点方向，顺时针编号」。但实际焊灯时可能起始角度不同、
+// 绕线方向也可能反了，这里根据 config.h 的 RING_START_DEG / RING_CLOCKWISE
+// 把逻辑序号换算成真实灯珠序号，这样改配置就能纠正方向，不用改渲染逻辑。
 static int physIndex(int logical) {
-  int idx = RING_CLOCKWISE ? logical : (LED_COUNT - logical) % LED_COUNT;
-  idx = (idx + (RING_START_DEG * LED_COUNT) / 360) % LED_COUNT;
+  int idx = RING_CLOCKWISE ? logical : (LED_COUNT - logical) % LED_COUNT; // 方向
+  idx = (idx + (RING_START_DEG * LED_COUNT) / 360) % LED_COUNT;           // 起始角度
   if (idx < 0) idx += LED_COUNT;
   return idx;
 }
 
+// ----------------------------------------------------------------------------
+// 把一个 RGB 颜色按 0~255 的系数整体调暗（用于彗星尾巴、针尖呼吸等）
+// ----------------------------------------------------------------------------
 static uint32_t scaleColor(uint32_t c, uint8_t f) {
   uint8_t r = (c >> 16) & 0xFF;
-  uint8_t g = (c >> 8) & 0xFF;
-  uint8_t b = c & 0xFF;
+  uint8_t g = (c >> 8)  & 0xFF;
+  uint8_t b =  c        & 0xFF;
   return sStrip.Color((r * f) / 255, (g * f) / 255, (b * f) / 255);
 }
 
+// ----------------------------------------------------------------------------
+// 在颜色 a 和 b 之间按比例 t（0~255）线性插值
+// ----------------------------------------------------------------------------
 static uint32_t blendColor(uint32_t a, uint32_t b, uint8_t t) {
   int ar = (a >> 16) & 0xFF, ag = (a >> 8) & 0xFF, ab = a & 0xFF;
   int br = (b >> 16) & 0xFF, bg = (b >> 8) & 0xFF, bb = b & 0xFF;
@@ -35,72 +52,78 @@ static uint32_t blendColor(uint32_t a, uint32_t b, uint8_t t) {
                       ab + (bb - ab) * t / 255);
 }
 
-// 红(弱) -> 黄 -> 绿(强)
+// ----------------------------------------------------------------------------
+// 信号强度 -> 颜色：弱(红) -> 中(黄) -> 强(绿)
+// ----------------------------------------------------------------------------
+// 用 HSV 色相环：色相 0 = 红，走到约 120°（21845/65536）就是绿。
+// q 从 0 到 1，色相从红一路扫过黄到绿。
 static uint32_t qualityColor(float q) {
   q = constrain(q, 0.0f, 1.0f);
   return sStrip.ColorHSV((uint16_t)(q * 21845.0f), 255, 255);
 }
 
+// ----------------------------------------------------------------------------
+// 跑马灯（彗星）：一颗亮头 + 渐暗的尾巴，绕圈旋转，用于「连接中」动画
+// ----------------------------------------------------------------------------
 static void drawComet(uint32_t color, uint32_t now) {
-  const float head = fmodf((float)now * 0.30f, 360.0f); // 0.3 度/ms，约 1.2 秒一圈
-  const float tail = 110.0f;
+  // 头部角度：每毫秒前进 0.3 度，约 1.2 秒转一圈
+  const float head = fmodf((float)now * 0.30f, 360.0f);
+  const float tail = 110.0f; // 尾巴长度（度），越短越干脆
+
   for (int p = 0; p < LED_COUNT; p++) {
-    float ang = (float)p * (360.0f / LED_COUNT);
-    float d = head - ang;
-    while (d < 0) d += 360.0f;
-    if (d >= tail) continue;
-    float f = 1.0f - d / tail;
-    uint8_t v = (uint8_t)(255.0f * f * f);
+    float ang = (float)p * (360.0f / LED_COUNT); // 这颗灯的角度
+    float d = head - ang;                        // 离彗星头部的距离
+    while (d < 0) d += 360.0f;                   // 归一化到 [0,360)
+    if (d >= tail) continue;                     // 超出尾巴范围，熄灭
+    float f = 1.0f - d / tail;                   // 越靠近头部越亮（1 -> 0）
+    uint8_t v = (uint8_t)(255.0f * f * f);       // 平方衰减，尾巴更柔和
     sStrip.setPixelColor(physIndex(p), scaleColor(color, v));
   }
 }
 
-static void drawNoSignal(uint32_t now) {
-  float pulse = 0.35f + 0.65f * (0.5f + 0.5f * sinf((float)now / 420.0f));
-  uint8_t v = (uint8_t)(90.0f * pulse);
-  for (int p = 0; p < LED_COUNT; p++) {
-    sStrip.setPixelColor(physIndex(p), sStrip.Color(v, 0, 0));
-  }
-}
-
+// ----------------------------------------------------------------------------
+// 更新峰值指针：记录历史最高点，保持一会儿后按固定速度回落
+// ----------------------------------------------------------------------------
 static void updatePeak(float q, uint32_t now) {
-  float lv = q * LED_COUNT;
+  float lv = q * LED_COUNT; // 当前信号对应的灯数（浮点）
+
   if (lv >= sPeak - 0.01f) {
+    // 信号达到了（或超过了）峰值：把峰值抬高，并重新开始保持计时
     sPeak = lv;
     sPeakHold = now;
   } else if (now - sPeakHold > PEAK_HOLD_MS) {
+    // 信号低于峰值，且保持期已结束：开始以固定速度回落
     if (now - sPeakDrop >= PEAK_DECAY_MS) {
       sPeakDrop = now;
-      sPeak -= 1.0f;
-      if (sPeak < lv) sPeak = lv;
+      sPeak -= 1.0f;        // 每 PEAK_DECAY_MS 回落 1 格
+      if (sPeak < lv) sPeak = lv; // 回落到当前值以下就不再继续落
     }
   }
 }
 
+// ----------------------------------------------------------------------------
+// 信号刻度：点亮 q * 24 颗灯，颜色按位置红→黄→绿渐变，末颗是白色针尖
+// ----------------------------------------------------------------------------
 static void drawMeter(float q, uint32_t now) {
-  const float levelF = q * LED_COUNT;
-  int level = (int)lroundf(levelF);
-  if (level > LED_COUNT) level = LED_COUNT;
+  const float levelF = q * LED_COUNT;         // 应点亮的灯数（浮点）
+  int level = (int)lroundf(levelF);           // 四舍五入成整数颗
+  if (level > LED_COUNT) level = LED_COUNT;   // 封顶，防止越界
 
-  // 暗底环，让刻度在暗处也能看见
-  for (int p = 0; p < LED_COUNT; p++) {
-    sStrip.setPixelColor(physIndex(p), sStrip.Color(0, 0, 70));
-  }
-
-  // 已经点亮的部分：从头到尾 红->黄->绿
+  // 已经点亮的部分：从第 0 颗开始依次点亮，颜色随位置从红渐变到绿。
+  // 未点亮的灯保持熄灭（不做底环），这样「亮的越多 = 信号越强」一目了然。
   for (int p = 0; p < level; p++) {
     float f = (LED_COUNT > 1) ? (float)p / (float)(LED_COUNT - 1) : 1.0f;
     sStrip.setPixelColor(physIndex(p), qualityColor(f));
   }
 
-  // 针尖：偏白 + 呼吸
+  // 针尖：最后一颗亮的灯做成「偏白 + 轻微呼吸」，像表针的头部
   if (level > 0) {
-    float breath = 0.78f + 0.22f * sinf((float)now / 260.0f);
+    float breath = 0.78f + 0.22f * sinf((float)now / 260.0f); // 0.56~1.0 的呼吸
     uint32_t tip = blendColor(qualityColor(q), sStrip.Color(255, 255, 255), 150);
     sStrip.setPixelColor(physIndex(level - 1), scaleColor(tip, (uint8_t)(255.0f * breath)));
   }
 
-  // 峰值指针
+  // 峰值指针：如果历史峰值比当前还高，在峰值位置点一颗灰色灯
   if (sPeak > levelF + 0.6f) {
     int pi = (int)lroundf(sPeak);
     if (pi >= LED_COUNT) pi = LED_COUNT - 1;
@@ -108,20 +131,27 @@ static void drawMeter(float q, uint32_t now) {
   }
 }
 
+// 刻度 = 更新峰值 + 画刻度
 static void drawGauge(float q, uint32_t now) {
   updatePeak(q, now);
   drawMeter(q, now);
 }
 
+// ----------------------------------------------------------------------------
+// 初始化灯带
+// ----------------------------------------------------------------------------
 void ringBegin() {
   sStrip.begin();
-  sStrip.setBrightness(LED_BRIGHTNESS);
+  sStrip.setBrightness(LED_BRIGHTNESS); // 全局亮度上限（每颗灯的实际亮度都会乘这个）
   sStrip.clear();
   sStrip.show();
 }
 
+// ----------------------------------------------------------------------------
+// 开机自检动画：跑一圈确认 24 颗灯都能亮、顺序正确、颜色正常
+// ----------------------------------------------------------------------------
 void ringBootAnimation() {
-  // 1) 逐颗白灯跑马：检查每颗灯珠都亮、位置顺序正确
+  // 1) 逐颗白灯跑马：一颗一颗依次点亮，检查每颗灯珠都工作、顺序没乱
   for (int i = 0; i < LED_COUNT; i++) {
     sStrip.clear();
     sStrip.setPixelColor(physIndex(i), sStrip.Color(255, 255, 255));
@@ -129,14 +159,14 @@ void ringBootAnimation() {
     delay(40);
   }
 
-  // 2) 全白闪一下：检查白色显示与亮度
+  // 2) 全白闪一下：检查白色显示和整体亮度
   for (int p = 0; p < LED_COUNT; p++) {
     sStrip.setPixelColor(physIndex(p), sStrip.Color(255, 255, 255));
   }
   sStrip.show();
   delay(160);
 
-  // 3) 红→绿渐变累积点亮：检查 RGB 色彩与满圈
+  // 3) 红→绿渐变累积点亮：检查 RGB 色彩和满圈效果
   for (int i = 0; i <= LED_COUNT; i++) {
     sStrip.clear();
     for (int p = 0; p < i; p++) {
@@ -151,33 +181,27 @@ void ringBootAnimation() {
   sStrip.show();
 }
 
+// ----------------------------------------------------------------------------
+// 每帧渲染：根据状态选一种画面
+// ----------------------------------------------------------------------------
 void ringRender(uint32_t now, const MeterView &view) {
-  if (view.mode != sLastMode) { // 切模式时清掉峰值，避免残留
-    sLastMode = view.mode;
-    sPeak = 0.0f;
-  }
+  sStrip.clear(); // 先全灭，再按状态重新画（这样上一帧的灯不会残留）
 
-  sStrip.clear();
-
-  if (view.mode == MODE_SCAN) {
-    if (view.scanning && !view.valid) {
-      drawComet(sStrip.Color(0, 60, 255), now); // 首次扫描
-    } else if (!view.valid) {
-      drawNoSignal(now);
-    } else {
-      drawGauge(meterQuality((int)lroundf(view.rssi)), now);
-    }
+  if (view.busy) {
+    // 连接中：蓝色彗星跑马
+    sPeak = 0.0f; // 清掉旧峰值，避免连接新网络时残留旧网络的峰值
+    drawComet(sStrip.Color(0, 60, 255), now);
+  } else if (view.valid) {
+    // 已连接：画信号刻度
+    drawGauge(meterQuality((int)view.rssi), now);
   } else {
-    if (view.noCreds) {
-      drawNoSignal(now);
-    } else if (view.connecting) {
-      drawComet(sStrip.Color(255, 120, 0), now); // 连接中
-    } else if (!view.valid) {
-      drawNoSignal(now);
-    } else {
-      drawGauge(meterQuality((int)lroundf(view.rssi)), now);
+    // 未配置 / 待机：整圈蓝色缓慢呼吸，提示设备在等配置
+    float v = 0.5f + 0.5f * sinf((float)now / 1500.0f); // 0~1 正弦
+    uint8_t b = (uint8_t)(40.0f + v * 140.0f);          // 亮度在 40~180 之间呼吸
+    for (int p = 0; p < LED_COUNT; p++) {
+      sStrip.setPixelColor(physIndex(p), sStrip.Color(0, 0, b));
     }
   }
 
-  sStrip.show();
+  sStrip.show(); // 把所有 setPixelColor 的结果一次性推送到灯带
 }

@@ -1,44 +1,59 @@
 #pragma once
 
-// ============ 硬件接线 ============
-constexpr int   LED_PIN        = 17;   // WS2812 数据线接的 GPIO
-constexpr int   LED_COUNT      = 24;   // 环形灯珠数量
-constexpr uint8_t LED_BRIGHTNESS = 48; // 全局亮度上限 0-255，越小越省电、越不刺眼
-constexpr int   BUTTON_PIN     = 0;    // 按键（ESP32 板载 BOOT 键就是 GPIO0）
-constexpr bool  BUTTON_ACTIVE_LOW = true;
+// ============================================================================
+// config.h —— 全项目的硬件接线与可调参数集中地
+// ----------------------------------------------------------------------------
+// 改硬件接线、调灯珠颜色/亮度、调信号强度映射范围，都在这里改，不用去翻业务代码。
+// 所有值都是编译期常量（constexpr），不占用运行内存。
+// ============================================================================
 
-// ============ 状态指示灯 ============
-// 1 号灯：测量状态（扫描/连接中快闪，有读数每秒心跳，无数据慢闪）
-// 2 号灯：蓝牙连接状态（已连接常亮）
-constexpr int  STATUS_LED1_PIN = 4;
-constexpr int  STATUS_LED2_PIN = 2;
-constexpr bool STATUS_LED_ACTIVE_LOW = false; // 高电平点亮；低电平点亮改成 true
+// ===================== 灯环（WS2812）硬件 =====================
+// 24 颗 WS2812 灯珠排成环形，数据线接 ESP32 的 GPIO17。
+constexpr int      LED_PIN        = 17;   // WS2812 数据线（DIN）接的 GPIO
+constexpr int      LED_COUNT      = 24;   // 灯珠总数（环上一圈）
+constexpr uint8_t  LED_BRIGHTNESS  = 48;   // 全局亮度上限 0~255
+                                           // 值越大越亮越费电；48 是比较柔和的常用值
 
-// ============ 环形几何 ============
-// 灯珠 0 在环上的角度：0 = 12 点方向，顺时针增加
+// ===================== 两颗状态指示灯 =====================
+// IO4：测量状态（连接中快闪 / 已连接慢呼吸 / 未配置中速）
+// IO2：连接状态（已连接常亮，未连接熄灭）
+// 这两颗是普通 LED（不是 WS2812），用 PWM 呼吸。
+constexpr int   STATUS_LED1_PIN    = 4;
+constexpr int   STATUS_LED2_PIN    = 2;
+// LED 的极性：true = 低电平点亮（共阳/上拉到 VCC），false = 高电平点亮（共阴/接地）。
+// 接法不确定时就试一下：接反了 LED 常亮不呼吸，把这个值反过来即可。
+constexpr bool  STATUS_LED_ACTIVE_LOW = false;
+
+// ===================== 环形几何 =====================
+// 灯珠 0 在环上的角度：0 = 12 点钟方向，顺时针增加。
+// 信号刻度从「12 点方向」开始，顺时针绕一圈点亮。
 constexpr int   RING_START_DEG = 0;
-// 灯珠编号是否顺时针递增；装反了改成 false
+// 灯珠编号是否顺时针递增。如果装反了（刻度方向和你预期相反），改成 false 就行。
 constexpr bool  RING_CLOCKWISE = true;
 
-// ============ 信号映射 ============
-// RSSI <= RSSI_MIN 全部熄灭，>= RSSI_MAX 全部点亮。
-// 24 颗灯覆盖 60 dBm，约每颗 2.5 dBm。
-constexpr int   RSSI_MIN       = -95;
-constexpr int   RSSI_MAX       = -35;
-constexpr float SMOOTH_ALPHA   = 0.40f; // RSSI 平滑系数，越小越稳、反应越慢
-constexpr uint32_t SCAN_PERIOD_MS = 3000; // 扫描模式重新扫描的间隔
+// ===================== 信号强度映射 =====================
+// RSSI（接收信号强度）是负的 dBm，数值越大（越接近 0）信号越强。
+// 这里把 RSSI 线性映射到 0~1 的比例 q，再乘 LED_COUNT 得到点亮的灯数。
+//   RSSI >= RSSI_MAX（-35 dBm）  → q=1，24 颗全亮（信号满格）
+//   RSSI <= RSSI_MIN（-95 dBm）  → q=0，全部熄灭（信号太弱）
+// 中间 60 dBm 的跨度由 24 颗灯覆盖，约每颗 2.5 dBm。
+constexpr int   RSSI_MIN      = -95;   // 最弱（低于这个就全灭）
+constexpr int   RSSI_MAX      = -35;   // 最强（高于这个就全亮）
 
-// ============ 峰值指针 ============
-constexpr uint32_t PEAK_HOLD_MS  = 1500; // 峰值保持时间（毫秒）
-constexpr uint32_t PEAK_DECAY_MS = 90;   // 保持结束后每下降 1 格的间隔
+// RSSI 平滑系数（指数移动平均 EMA，0~1）。
+// 无线信号本身会跳动，直接用原始值灯会抖得厉害；EMA 把相邻读数加权平均。
+//   alpha 越小 → 越平滑、越稳，但反应越慢（灯变化滞后）
+//   alpha 越大 → 反应越快，但抖动越明显
+// 0.40 是兼顾稳定与响应的常用值。
+constexpr float SMOOTH_ALPHA = 0.40f;
 
-// ============ 只关心匹配的 SSID ============
-// 留空 = 自动选周围最强的 AP；填文字 = 只看名字里包含该文字的 AP。
-// 运行时可被串口命令 filter <文本> 覆盖。
-constexpr const char* SSID_FILTER = "";
+// ===================== 峰值指针 =====================
+// 信号最强时，一颗灰色灯会停在「历史最高点」，慢慢回落——就像音响的峰值表。
+constexpr uint32_t PEAK_HOLD_MS  = 1500; // 峰值在最高点保持多少毫秒再开始回落
+constexpr uint32_t PEAK_DECAY_MS = 90;   // 保持结束后，每下降 1 格间隔多少毫秒
 
-// ============ 连接模式的默认 WiFi ============
-// 留空则启动后不进连接模式，用串口命令 wifi <ssid> <password> 设置一次即可
-// （会保存到 NVS，之后掉电不丢）。
-constexpr const char* STA_SSID = "";
-constexpr const char* STA_PASS = "";
+// ===================== 连接模式默认 WiFi =====================
+// 两个都留空：启动后不自动连接，用串口命令 wifi <ssid> <密码> 设置一次，
+// 之后会保存到 NVS，掉电也不丢。也可以直接在这里填死默认值。
+constexpr const char* STA_SSID = "";  // 默认目标路由器名（留空 = 用串口配置）
+constexpr const char* STA_PASS = "";  // 默认目标路由器密码

@@ -20,19 +20,25 @@ Scanning dependencies...
 Dependency Graph
 |-- Adafruit NeoPixel @ 1.15.6
 |-- NimBLE-Arduino @ 2.6.0
-|-- Preferences @ 3.3.12
 |-- WiFi @ 3.3.12
 Building in release mode
-Compiling .pio\build\esp32dev\src\status_led.cpp.o
+Compiling .pio\build\esp32dev\src\ble_service.cpp.o
+Compiling .pio\build\esp32dev\src\console.cpp.o
+Compiling .pio\build\esp32dev\src\main.cpp.o
+Compiling .pio\build\esp32dev\src\meter.cpp.o
+Compiling .pio\build\esp32dev\src\ring.cpp.o
+src\ring.cpp:57:13: warning: 'void drawNoSignal(uint32_t)' defined but not used [-Wunused-function]
+   57 | static void drawNoSignal(uint32_t now) {
+      |             ^~~~~~~~~~~~
 Linking .pio\build\esp32dev\firmware.elf
 Retrieving maximum program size .pio\build\esp32dev\firmware.elf
 Checking size .pio\build\esp32dev\firmware.elf
 Advanced Memory Usage is available via "PlatformIO Home > Project Inspect"
-RAM:   [==        ]  17.8% (used 58212 bytes from 327680 bytes)
-Flash: [====      ]  44.9% (used 1412828 bytes from 3145728 bytes)
+RAM:   [==        ]  17.7% (used 58132 bytes from 327680 bytes)
+Flash: [====      ]  44.8% (used 1407816 bytes from 3145728 bytes)
 Building .pio\build\esp32dev\firmware.bin
 esptool v5.4.0
 Creating ESP32 image...
 Merged 3 ELF sections.
 Successfully created ESP32 image.
-========================= [SUCCESS] Took 30.33 seconds =========================
+========================= [SUCCESS] Took 31.57 seconds =========================

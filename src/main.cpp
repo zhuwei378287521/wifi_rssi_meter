@@ -1,49 +1,64 @@
+// ============================================================================
 // ESP32 + 24 x WS2812 环形 WiFi 信号强度检测器
+// ----------------------------------------------------------------------------
+// 功能：连上目标路由器，实时把 WiFi 信号强度（RSSI）显示在一圈 24 颗灯珠上——
+// 信号越强点亮的灯越多、越绿，越弱越少、越红。
 //
-// 模块划分：
-//   meter     测量引擎（模式、扫描、RSSI、AP 列表）
-//   ring      灯环渲染
-//   status_led 两颗状态指示灯
-//   ble_service 蓝牙 GATT 服务
-//   console   串口命令与状态上报
-//   button    按键
+// 工作流程：
+//   1. 开机自检：灯环跑一圈白灯，确认 24 颗灯都正常。
+//   2. 自动连接目标路由器（凭据保存在 NVS；首次用串口命令配置）。
+//   3. 连上后每 200ms 读一次 WiFi.RSSI()，平滑后显示在灯环上，串口每秒上报一次。
+//
+// 配置方式（USB 串口，115200 波特）：
+//   wifi <ssid> <密码>   设置目标路由器并连接（存 NVS，掉电不丢）
+//   list                 扫描列出附近 WiFi
+//   help                 帮助
+//
+// 模块划分（每个组件一个文件）：
+//   meter        WiFi 连接 + RSSI 测量（核心数据来源）
+//   ring         24 颗 WS2812 灯环渲染
+//   status_led   两颗普通状态灯（IO4/IO2）的 PWM 呼吸
+//   console      串口命令 + 状态上报
+//   config.h     所有硬件接线与可调参数
+// ============================================================================
 
 #include <Arduino.h>
 
-#include "ble_service.h"
-#include "button.h"
 #include "console.h"
 #include "meter.h"
 #include "ring.h"
 #include "status_led.h"
 
+// ----------------------------------------------------------------------------
+// 开机初始化（Arduino 框架在启动后只调用一次）
+// ----------------------------------------------------------------------------
 void setup() {
-  Serial.begin(115200);
-  delay(200);
+  Serial.begin(115200); // 打开 USB 串口
+  delay(200);           // 等串口稳定，避免开头几行打印丢失
 
-  statusLedBegin();
-  ringBegin();
-  meterBegin();
-  bleBegin();
-  consoleBegin();
-  buttonBegin();
+  statusLedBegin();     // 初始化两颗状态灯
+  ringBegin();          // 初始化 WS2812 灯带
+  meterBegin();         // 初始化 WiFi 并开始连接目标路由器
+  consoleBegin();       // 打印串口帮助
 
-  ringBootAnimation();
+  ringBootAnimation();  // 开机自检动画：确认灯珠都正常
 
-  Serial.printf("模式: %s\n", meterView().mode == MODE_SCAN ? "扫描" : "连接");
+  Serial.println("[运行] 就绪，用命令 wifi <ssid> <密码> 配置目标路由器");
 }
 
+// ----------------------------------------------------------------------------
+// 主循环（初始化后无限循环执行）
+// ----------------------------------------------------------------------------
 void loop() {
-  uint32_t now = millis();
+  uint32_t now = millis(); // 本帧的时间戳，各模块用它做限频/动画，避免各算各的
 
-  consoleTick(now);
-  buttonTick(now);
-  bleTick(now);
-  meterTick(now);
+  consoleTick(now); // 处理串口命令 + 每秒上报信号
+  meterTick(now);   // 检测连接、读 RSSI、断线重连
 
+  // 取最新状态快照，喂给两个显示模块
   MeterView view = meterView();
-  ringRender(now, view);
-  statusLedTick(now, view.scanning || view.connecting, view.valid, bleIsConnected());
+  ringRender(now, view);                              // 灯环显示信号刻度
+  statusLedTick(now, view.busy, view.valid, view.valid); // 状态灯
 
-  delay(15);
+  delay(15); // 约 60 帧/秒，够灯环动画顺滑，也留时间给 WiFi 协议栈
 }

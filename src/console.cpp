@@ -1,101 +1,90 @@
 #include "console.h"
 
+#include <WiFi.h>
 #include <math.h>
 
 #include "config.h"
 #include "meter.h"
 
+// ============================================================================
+// console.cpp —— 串口命令解析与状态上报
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// 打印帮助
+// ----------------------------------------------------------------------------
 static void printHelp() {
   Serial.println();
   Serial.println("=== WiFi 信号强度检测器 ===");
-  Serial.println("  mode scan|sta      切换测量模式");
-  Serial.println("  rescan             立即重新扫描 / 重连");
-  Serial.println("  wifi <ssid> <pass> 设置目标路由器并连接（保存到 NVS）");
-  Serial.println("  filter [文本]      只看名字含该文本的 AP，不带参数则清除");
-  Serial.println("  list               列出最近扫描到的最强 3 个 AP");
-  Serial.println("  help               显示本帮助");
-  Serial.println("按键: 短按切换模式, 长按立即重扫/重连");
+  Serial.println("  wifi <ssid> <密码>   设置目标路由器并连接（存 NVS，掉电不丢）");
+  Serial.println("  list                 扫描列出附近的 WiFi（约 1~2 秒）");
+  Serial.println("  help                 显示本帮助");
   Serial.println();
 }
 
-static void printTopList() {
-  uint8_t n = meterApCount();
-  if (n > 16) n = 16;
-  if (n == 0) {
-    Serial.println("还没有扫描结果");
+// ----------------------------------------------------------------------------
+// "list" 命令：同步扫描附近 WiFi，按信号从强到弱列出前 16 个
+// ----------------------------------------------------------------------------
+static void listAps() {
+  Serial.println("[扫描] 开始（约 1~2 秒）...");
+  // 同步扫描：阻塞约 1~2 秒，返回 AP 数量。
+  // 现在没有蓝牙了，不存在 WiFi/BLE 抢射频的共存问题，可以直接用同步扫描。
+  int n = WiFi.scanNetworks(false, false);
+  if (n == WIFI_SCAN_FAILED) {
+    Serial.println("[扫描] 失败");
     return;
   }
 
-  struct Item {
-    String ssid;
-    int rssi;
-    uint8_t ch;
-  };
-  Item items[16];
-  for (uint8_t i = 0; i < n; i++) {
-    items[i].ssid = meterApSsid(i);
-    items[i].rssi = meterApRssi(i);
-    items[i].ch = meterApChannel(i);
-  }
-  for (uint8_t i = 1; i < n; i++) { // 按 RSSI 从强到弱
-    Item v = items[i];
-    int j = (int)i - 1;
-    while (j >= 0 && items[j].rssi < v.rssi) {
-      items[j + 1] = items[j];
+  // 用插入排序按 RSSI 从强到弱排（只排前 16 个，够用）
+  const int MAX = 16;
+  int idx[MAX];
+  int cnt = (n < MAX) ? n : MAX;
+  for (int i = 0; i < cnt; i++) idx[i] = i;
+  for (int i = 1; i < cnt; i++) {
+    int v = idx[i];
+    int j = i - 1;
+    while (j >= 0 && WiFi.RSSI(idx[j]) < WiFi.RSSI(v)) { // RSSI 越大越强
+      idx[j + 1] = idx[j];
       j--;
     }
-    items[j + 1] = v;
+    idx[j + 1] = v;
   }
 
-  Serial.println("最近扫描：");
-  for (uint8_t i = 0; i < n && i < 3; i++) {
-    Serial.printf("  %d. %-24s %d dBm  ch%d\n",
-                  i + 1, items[i].ssid.c_str(), items[i].rssi, items[i].ch);
+  Serial.printf("[扫描] 完成，附近 %d 个 AP：\n", n);
+  for (int i = 0; i < cnt; i++) {
+    int k = idx[i];
+    String name = WiFi.SSID(k);
+    if (name.length() == 0) name = "(隐藏)"; // 隐藏 SSID 的网络没有名字
+    Serial.printf("  %2d. %-24s %4d dBm  ch%d\n",
+                  i + 1, name.c_str(), WiFi.RSSI(k), WiFi.channel(k));
   }
+  WiFi.scanDelete(); // 释放扫描结果占用的内存
 }
 
+// ----------------------------------------------------------------------------
+// 解析并执行一条完整命令（行已去首尾空白）
+// ----------------------------------------------------------------------------
 static void processCommand(String line) {
+  // 拆出命令和参数：第一个空格前是命令，后面是参数
   int sp = line.indexOf(' ');
   String cmd = (sp < 0) ? line : line.substring(0, sp);
   String arg = (sp < 0) ? "" : line.substring(sp + 1);
   arg.trim();
-  cmd.toLowerCase();
+  cmd.toLowerCase(); // 命令大小写不敏感
 
-  if (cmd == "mode") {
-    MeterMode m;
-    if (arg.startsWith("scan") || arg == "0") {
-      m = MODE_SCAN;
-    } else if (arg.startsWith("sta") || arg == "1") {
-      m = MODE_STA;
-    } else {
-      Serial.println("用法: mode scan | mode sta");
-      return;
-    }
-    meterSetMode(m);
-    Serial.printf("[命令] 模式 -> %s\n", m == MODE_SCAN ? "扫描" : "连接");
-  } else if (cmd == "rescan") {
-    meterRescan();
-    Serial.println("[命令] 已触发重新测量");
-  } else if (cmd == "wifi") {
+  if (cmd == "wifi") {
+    // wifi 的参数是 "ssid 密码"，还要再拆一次
     int sp2 = arg.indexOf(' ');
     if (sp2 < 0) {
-      Serial.println("用法: wifi <ssid> <password>");
+      Serial.println("用法: wifi <ssid> <密码>");
       return;
     }
     String ssid = arg.substring(0, sp2);
     String pass = arg.substring(sp2 + 1);
     pass.trim();
-    meterSetCredentials(ssid, pass);
-    Serial.printf("[命令] 已保存 WiFi: %s\n", ssid.c_str());
-  } else if (cmd == "filter") {
-    meterSetFilter(arg);
-    if (arg.length()) {
-      Serial.printf("[命令] 只看 SSID 含 \"%s\" 的 AP\n", arg.c_str());
-    } else {
-      Serial.println("[命令] 已清除 SSID 过滤");
-    }
+    meterSetWifi(ssid, pass); // 交给 meter 模块：保存 + 重连
   } else if (cmd == "list") {
-    printTopList();
+    listAps();
   } else if (cmd == "help" || cmd == "?") {
     printHelp();
   } else {
@@ -104,50 +93,53 @@ static void processCommand(String line) {
   }
 }
 
+// ----------------------------------------------------------------------------
+// 从串口逐字符读取，攒成一行（遇到 \n 或 \r 算一行），交给 processCommand
+// ----------------------------------------------------------------------------
 static void handleSerial() {
-  static String line;
+  static String line; // 当前正在攒的行（跨多次调用保留）
   while (Serial.available()) {
     char c = (char)Serial.read();
     if (c == '\n' || c == '\r') {
+      // 行结束：去掉首尾空白后执行
       if (line.length()) {
         line.trim();
         if (line.length()) processCommand(line);
         line = "";
       }
     } else if (line.length() < 120) {
-      line += c;
+      line += c; // 行太长就丢弃，防止恶意/异常输入撑爆内存
     }
   }
 }
 
+// ----------------------------------------------------------------------------
+// 定时上报：已连接时每 1 秒打印一次当前信号强度
+// ----------------------------------------------------------------------------
 static void report(uint32_t now) {
   static uint32_t last = 0;
-  if (now - last < 1000) return;
+  if (now - last < 1000) return; // 每秒最多一次
   last = now;
 
   MeterView v = meterView();
-  const char *tag = (v.mode == MODE_SCAN) ? "[扫描]" : "[连接]";
+  if (!v.valid) return; // 未连接时静默，灯环的蓝色呼吸已足够指示状态
 
-  if (v.mode == MODE_STA) {
-    if (!meterStaConnected()) {
-      Serial.printf("%s 未连接 (%s)\n", tag, meterSsid().c_str());
-      return;
-    }
-  } else if (!v.valid) {
-    Serial.printf("%s %s\n", tag, v.scanning ? "正在扫描..." : "未发现 AP");
-    return;
-  }
-
-  float q = meterQuality((int)lroundf(v.rssi));
-  Serial.printf("%s %-24s RSSI %4d dBm (平滑 %6.1f)  强度 %3d%%  %2d/%d 格\n",
-                tag, meterActiveSsid().c_str(), (int)lroundf(v.rssi), v.rssi,
+  float q = meterQuality((int)v.rssi);
+  Serial.printf("[信号] %-24s RSSI %4d dBm  强度 %3d%%  %2d/%d 格\n",
+                v.ssid.c_str(), v.rssi,
                 (int)(q * 100.0f), (int)lroundf(q * LED_COUNT), LED_COUNT);
 }
 
+// ----------------------------------------------------------------------------
+// 初始化：打印帮助
+// ----------------------------------------------------------------------------
 void consoleBegin() {
   printHelp();
 }
 
+// ----------------------------------------------------------------------------
+// 每帧：处理输入 + 定时上报
+// ----------------------------------------------------------------------------
 void consoleTick(uint32_t now) {
   handleSerial();
   report(now);
