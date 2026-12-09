@@ -41,5 +41,11 @@ void meterTick(uint32_t now);
 // 由串口命令 "wifi <ssid> <密码>" 调用。
 void meterSetWifi(const String &ssid, const String &pass);
 
+// 暂停连接（切到「信道扫描」模式时调用）：断开 WiFi、清空读数、停止重连。
+void meterPause();
+
+// 恢复连接（切回「信号强度」模式时调用）：重新连接目标路由器。
+void meterResume();
+
 // 取当前状态快照，供显示层渲染。
 MeterView meterView();

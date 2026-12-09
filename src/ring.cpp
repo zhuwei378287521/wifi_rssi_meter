@@ -63,6 +63,25 @@ static uint32_t qualityColor(float q) {
 }
 
 // ----------------------------------------------------------------------------
+// 信道占用程度 -> 颜色：AP 越多越拥挤、越红
+// ----------------------------------------------------------------------------
+// 一个信道上的 AP 数量决定这颗灯的颜色，直观反映"这个信道挤不挤"：
+//   0 个 = 熄灭（空闲）
+//   1 个 = 绿（通畅）
+//   2 个 = 黄绿
+//   3 个 = 黄
+//   4 个 = 橙
+//   5+ 个 = 红（拥挤，建议避开）
+static uint32_t occupancyColor(uint8_t count) {
+  if (count == 0) return sStrip.Color(0, 0, 0);       // 空闲：熄灭
+  if (count == 1) return sStrip.Color(0, 255, 0);     // 绿：通畅
+  if (count == 2) return sStrip.Color(130, 255, 0);   // 黄绿
+  if (count == 3) return sStrip.Color(255, 230, 0);   // 黄
+  if (count == 4) return sStrip.Color(255, 140, 0);   // 橙
+  return sStrip.Color(255, 0, 0);                     // 5+ 红：拥挤
+}
+
+// ----------------------------------------------------------------------------
 // 跑马灯（彗星）：一颗亮头 + 渐暗的尾巴，绕圈旋转，用于「连接中」动画
 // ----------------------------------------------------------------------------
 static void drawComet(uint32_t color, uint32_t now) {
@@ -142,9 +161,17 @@ static void drawGauge(float q, uint32_t now) {
 // ----------------------------------------------------------------------------
 void ringBegin() {
   sStrip.begin();
-  sStrip.setBrightness(LED_BRIGHTNESS); // 全局亮度上限（每颗灯的实际亮度都会乘这个）
+  sStrip.setBrightness(BRIGHTNESS_LEVELS[BRIGHTNESS_DEFAULT_INDEX]); // 上电默认亮度
   sStrip.clear();
   sStrip.show();
+}
+
+// ----------------------------------------------------------------------------
+// 运行时改亮度：把新值写进灯带并立即刷新，这样正在显示的画面马上变暗/变亮
+// ----------------------------------------------------------------------------
+void ringSetBrightness(uint8_t b) {
+  sStrip.setBrightness(b); // 灯带的全局亮度上限（每颗灯的实际亮度都乘这个）
+  sStrip.show();           // 立即生效，不用等下一帧
 }
 
 // ----------------------------------------------------------------------------
@@ -204,4 +231,16 @@ void ringRender(uint32_t now, const MeterView &view) {
   }
 
   sStrip.show(); // 把所有 setPixelColor 的结果一次性推送到灯带
+}
+
+// ----------------------------------------------------------------------------
+// 信道占用渲染：第 N 颗灯 = 第 N 信道（信道 1 在 12 点方向，顺时针排到信道 13）
+// ----------------------------------------------------------------------------
+void ringRenderChannels(const uint8_t *counts, uint8_t numChannels) {
+  sStrip.clear();
+  // 只点亮前 numChannels 颗（13 颗对应信道 1~13），其余 11 颗保持熄灭
+  for (int ch = 0; ch < numChannels && ch < LED_COUNT; ch++) {
+    sStrip.setPixelColor(physIndex(ch), occupancyColor(counts[ch]));
+  }
+  sStrip.show();
 }

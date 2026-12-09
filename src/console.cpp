@@ -5,6 +5,7 @@
 
 #include "config.h"
 #include "meter.h"
+#include "chscan.h"
 
 // ============================================================================
 // console.cpp —— 串口命令解析与状态上报
@@ -18,6 +19,7 @@ static void printHelp() {
   Serial.println("=== WiFi 信号强度检测器 ===");
   Serial.println("  wifi <ssid> <密码>   设置目标路由器并连接（存 NVS，掉电不丢）");
   Serial.println("  list                 扫描列出附近的 WiFi（约 1~2 秒）");
+  Serial.println("  channel <1~13>       列出最近一次扫描中某信道上的 AP 名字");
   Serial.println("  help                 显示本帮助");
   Serial.println();
 }
@@ -30,8 +32,9 @@ static void listAps() {
   // 同步扫描：阻塞约 1~2 秒，返回 AP 数量。
   // 现在没有蓝牙了，不存在 WiFi/BLE 抢射频的共存问题，可以直接用同步扫描。
   int n = WiFi.scanNetworks(false, false);
-  if (n == WIFI_SCAN_FAILED) {
-    Serial.println("[扫描] 失败");
+  // n < 0 表示失败（-2）或已有扫描在进行（-1，例如信道模式正在异步扫描）
+  if (n < 0) {
+    Serial.println("[扫描] 失败（可能已有扫描在进行，稍后再试）");
     return;
   }
 
@@ -56,9 +59,37 @@ static void listAps() {
     String name = WiFi.SSID(k);
     if (name.length() == 0) name = "(隐藏)"; // 隐藏 SSID 的网络没有名字
     Serial.printf("  %2d. %-24s %4d dBm  ch%d\n",
-                  i + 1, name.c_str(), WiFi.RSSI(k), WiFi.channel(k));
+                  i + 1, name.c_str(), (int)WiFi.RSSI(k), (int)WiFi.channel(k));
   }
   WiFi.scanDelete(); // 释放扫描结果占用的内存
+}
+
+// ----------------------------------------------------------------------------
+// "channel N" 命令：列出最近一次扫描中，落在指定信道上的所有 AP 名字和强度
+// 注意：数据来自信道扫描模式（chscan 模块）最近一次扫描的缓存，不是现场扫描。
+// ----------------------------------------------------------------------------
+static void listChannelAps(const String& arg) {
+  int ch = arg.toInt(); // 非数字会得到 0，下面会拒绝
+  if (ch < 1 || ch > (int)chscanChannelCount()) {
+    Serial.printf("用法: channel <1~%d>\n", (int)chscanChannelCount());
+    return;
+  }
+
+  // 遍历缓存，挑出信道等于 ch 的 AP
+  uint8_t n = chscanApCount();
+  int found = 0;
+  Serial.printf("[信道 %d] 最近一次扫描结果：\n", ch);
+  for (uint8_t i = 0; i < n; i++) {
+    if (chscanApChannel(i) != ch) continue;
+    Serial.printf("  %-24s %4d dBm\n",
+                  chscanApSsid(i).c_str(), (int)chscanApRssi(i));
+    found++;
+  }
+  if (found == 0) {
+    Serial.println("  （该信道上没有 AP，或还没扫过——请先切到信道模式等一轮扫描）");
+  } else {
+    Serial.printf("  共 %d 个 AP\n", found);
+  }
 }
 
 // ----------------------------------------------------------------------------
@@ -85,6 +116,8 @@ static void processCommand(String line) {
     meterSetWifi(ssid, pass); // 交给 meter 模块：保存 + 重连
   } else if (cmd == "list") {
     listAps();
+  } else if (cmd == "channel" || cmd == "ch") {
+    listChannelAps(arg);
   } else if (cmd == "help" || cmd == "?") {
     printHelp();
   } else {

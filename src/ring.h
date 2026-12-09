@@ -19,9 +19,16 @@
 // 初始化灯带（设置亮度、清空）。setup() 里调用一次。
 void ringBegin();
 
+// 运行时改变全局亮度（0~255），立即生效。亮度调节键短按时调用。
+void ringSetBrightness(uint8_t b);
+
 // 开机自检动画：逐颗白灯跑马 → 全白闪 → 红到绿渐变累积，用来肉眼确认
 // 24 颗灯都亮、顺序和颜色都正常。
 void ringBootAnimation();
 
 // 每帧渲染一帧画面。now 是当前 millis()，view 是 meter 产出的状态快照。
 void ringRender(uint32_t now, const MeterView &view);
+
+// 信道占用渲染：第 N 颗灯 = 第 N 信道，颜色表示该信道上的 AP 数量（占用程度）。
+// counts 是每个信道的 AP 数（下标 0 = 信道 1），numChannels 是信道总数（13）。
+void ringRenderChannels(const uint8_t *counts, uint8_t numChannels);
